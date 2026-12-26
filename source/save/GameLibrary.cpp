@@ -8,6 +8,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_map>
 
 namespace save
 {
@@ -51,6 +52,14 @@ namespace save
             if (pos != std::string::npos && pos + 1 < p.size())
                 return p.substr(pos + 1);
             return p;
+        }
+
+        std::string ToLower(const std::string& s)
+        {
+            std::string out = s;
+            for (char& c : out)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return out;
         }
 
         std::string ExtractJsonString(const std::string& json, const char* key)
@@ -120,8 +129,27 @@ namespace save
             return totalRead > 0 && totalRead == totalWritten;
         }
 
+        void DetectMkdsFromSaveMagic(GameEntry& entry)
+        {
+            if (entry.hasMkdsEditor || !entry.hasSave) return;
+            FILE* f = std::fopen(entry.savPath.c_str(), "rb");
+            if (!f) return;
+            uint8_t magic[8] = {};
+            if (std::fread(magic, 1, 8, f) == 8)
+            {
+                if (std::memcmp(magic, "MKDSSV10", 8) == 0)
+                {
+                    entry.hasMkdsEditor = true;
+                    if (entry.gameCode[0] == '\0')
+                        std::memcpy(entry.gameCode, "MKDS", 5);
+                }
+            }
+            std::fclose(f);
+        }
+
         void ParseNdsBanner(GameEntry& entry)
         {
+            if (!entry.hasRom || entry.romPath.empty()) return;
             FILE* f = std::fopen(entry.romPath.c_str(), "rb");
             if (!f) return;
 
@@ -154,7 +182,6 @@ namespace save
                     }
                     entry.hasIcon = true;
 
-                    // Decode English title (0x340, UTF-16LE, up to 128 chars)
                     std::string line1, line2;
                     int lineIdx = 0;
                     for (int i = 0; i < 128; ++i)
@@ -167,7 +194,7 @@ namespace save
                             continue;
                         }
                         char ascii = (ch >= 0x20 && ch <= 0x7E) ? static_cast<char>(ch) : ' ';
-                        if (ch == 0x00E9) ascii = 'e'; // e-acute (Pokemon)
+                        if (ch == 0x00E9) ascii = 'e';
                         if (ch == 0x00C9) ascii = 'E';
                         if (ch == 0x00E1 || ch == 0x00E3 || ch == 0x00E2) ascii = 'a';
                         if (ch == 0x00F3 || ch == 0x00F5 || ch == 0x00F4) ascii = 'o';
@@ -195,7 +222,6 @@ namespace save
                 outAuto = true;
                 s = s.substr(5);
             }
-            // Format YYYYMMDD_HHMMSS -> YYYY-MM-DD HH:MM:SS
             if (s.size() >= 15 && s[8] == '_')
             {
                 return s.substr(0, 4) + "-" + s.substr(4, 2) + "-" + s.substr(6, 2) + " " +
@@ -207,8 +233,6 @@ namespace save
 
     void GameLibrary::InitDrivePrefix()
     {
-        // Prefer DSpico / flashcart DLDI ("fat:") when booted on a 3DS/DSi in DSi mode,
-        // otherwise fall back to DSi internal SD ("sd:") or default drive ("").
         if (DirExists("fat:/_pico") || FileExists("fat:/_picoboot.nds") || DirExists("fat:/roms"))
         {
             gDrivePrefix = "fat:";
@@ -254,7 +278,7 @@ namespace save
         return cfg;
     }
 
-    std::vector<GameEntry> GameLibrary::ScanGames(const std::string& preferredFolder)
+    std::vector<GameEntry> GameLibrary::ScanGames(const std::string& preferredFolder, bool savesOnly)
     {
         std::string folder;
         const char* candidates[] = {
@@ -282,43 +306,125 @@ namespace save
         DIR* dir = opendir(folder.c_str());
         if (!dir) return list;
 
+        bool isRoot = (!folder.empty() && folder.back() == '/');
+        auto joinPath = [&](const std::string& fname) {
+            return isRoot ? (folder + fname) : (folder + "/" + fname);
+        };
+
+        // Single directory pass: collect .nds and .sav filenames in memory (zero per-file stat() yet!)
+        std::unordered_map<std::string, std::string> romByStemLower;
+        std::unordered_map<std::string, std::string> savByStemLower;
+        std::vector<std::string> savStems;
+        std::vector<std::string> romStems;
+
         struct dirent* ent;
         while ((ent = readdir(dir)) != nullptr)
         {
             const char* name = ent->d_name;
             if (!name || name[0] == '.') continue;
             std::string fname(name);
-            if (!EndsWithCI(fname, ".nds")) continue;
-            if (strcasecmp(name, "_picoboot.nds") == 0 || strcasecmp(name, "BOOT.NDS") == 0) continue;
-
-            GameEntry g;
-            g.fileName = fname;
-            bool isRoot = (!folder.empty() && folder.back() == '/');
-            g.romPath = isRoot ? (folder + fname) : (folder + "/" + fname);
-            std::string stem = fname.substr(0, fname.size() - 4);
-            g.safeStem = SanitizeStem(stem);
-            g.title = stem;
-
-            // Default .sav path alongside ROM (matches Pico Loader)
-            std::string besideSav = isRoot ? (folder + stem + ".sav") : (folder + "/" + stem + ".sav");
-            std::string subSavesSav = isRoot ? (folder + "saves/" + stem + ".sav") : (folder + "/saves/" + stem + ".sav");
-            if (FileExists(besideSav))
-                g.savPath = besideSav;
-            else if (FileExists(subSavesSav))
-                g.savPath = subSavesSav;
-            else
-                g.savPath = besideSav;
-
-            ParseNdsBanner(g);
-            RefreshGameSaveState(g);
-            list.push_back(std::move(g));
+            if (EndsWithCI(fname, ".sav"))
+            {
+                std::string stem = fname.substr(0, fname.size() - 4);
+                std::string key = ToLower(stem);
+                if (savByStemLower.find(key) == savByStemLower.end())
+                {
+                    savByStemLower[key] = fname;
+                    savStems.push_back(stem);
+                }
+            }
+            else if (EndsWithCI(fname, ".nds"))
+            {
+                if (strcasecmp(name, "_picoboot.nds") == 0 || strcasecmp(name, "BOOT.NDS") == 0) continue;
+                std::string stem = fname.substr(0, fname.size() - 4);
+                std::string key = ToLower(stem);
+                if (romByStemLower.find(key) == romByStemLower.end())
+                {
+                    romByStemLower[key] = fname;
+                    romStems.push_back(stem);
+                }
+            }
         }
         closedir(dir);
+
+        if (savesOnly)
+        {
+            // FAST PATH: Only build entries for games that actually have a .sav file!
+            list.reserve(savStems.size());
+            for (const std::string& stem : savStems)
+            {
+                std::string key = ToLower(stem);
+                GameEntry g;
+                g.safeStem = SanitizeStem(stem);
+                g.title = stem;
+                g.fileName = savByStemLower[key];
+                g.savPath = joinPath(g.fileName);
+
+                uint32_t sz = 0;
+                g.hasSave = FileExists(g.savPath, &sz);
+                g.saveSize = sz;
+
+                auto romIt = romByStemLower.find(key);
+                if (romIt != romByStemLower.end())
+                {
+                    g.hasRom = true;
+                    g.romPath = joinPath(romIt->second);
+                    ParseNdsBanner(g);
+                }
+                if (!g.hasMkdsEditor)
+                {
+                    DetectMkdsFromSaveMagic(g);
+                }
+                g.backupCount = -1; // Lazy-loaded on selection for instant boot!
+                list.push_back(std::move(g));
+            }
+        }
+        else
+        {
+            list.reserve(romStems.size());
+            for (const std::string& stem : romStems)
+            {
+                std::string key = ToLower(stem);
+                GameEntry g;
+                g.safeStem = SanitizeStem(stem);
+                g.title = stem;
+                g.fileName = romByStemLower[key];
+                g.hasRom = true;
+                g.romPath = joinPath(g.fileName);
+
+                auto savIt = savByStemLower.find(key);
+                if (savIt != savByStemLower.end())
+                {
+                    g.savPath = joinPath(savIt->second);
+                    uint32_t sz = 0;
+                    g.hasSave = FileExists(g.savPath, &sz);
+                    g.saveSize = sz;
+                }
+                else
+                {
+                    g.savPath = joinPath(stem + ".sav");
+                    g.hasSave = false;
+                    g.saveSize = 0;
+                }
+
+                ParseNdsBanner(g);
+                g.backupCount = -1;
+                list.push_back(std::move(g));
+            }
+        }
 
         std::sort(list.begin(), list.end(), [](const GameEntry& a, const GameEntry& b) {
             return strcasecmp(a.title.c_str(), b.title.c_str()) < 0;
         });
         return list;
+    }
+
+    void GameLibrary::EnsureBackupCountLoaded(GameEntry& game)
+    {
+        if (game.backupCount < 0)
+        {
+            game.backupCount = static_cast<int>(ListBackups(game).size());
+        }
     }
 
     void GameLibrary::RefreshGameSaveState(GameEntry& game)
@@ -361,7 +467,6 @@ namespace save
         }
         closedir(dir);
 
-        // Sort newest first (lexicographic descending on YYYYMMDD_HHMMSS)
         std::sort(out.begin(), out.end(), [](const BackupEntry& a, const BackupEntry& b) {
             return a.displayTime > b.displayTime;
         });
@@ -414,7 +519,6 @@ namespace save
             outError = "Backup file missing";
             return false;
         }
-        // Always auto-backup current save before overwriting
         if (FileExists(game.savPath))
         {
             std::string dummy;

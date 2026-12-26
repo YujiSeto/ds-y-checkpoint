@@ -6,8 +6,8 @@
 
 **DS Y Checkpoint** is a minimalist Nintendo DS / DSi / 3DS **Save Manager & Integrated Save Editor** designed as the companion app for **[DS Y Launcher](https://yujiseto.github.io/ds-y-launcher/)** on **DSpico** flashcards (also compatible with TWiLight Menu++, R4, and any DLDI flashcart).
 
-- **Minimalist DS Dark & DS Light UI:** Automatically reads `/_pico/settings.json` to match your DS Y Launcher theme and games folder (`/roms`), or press `SELECT` anytime to toggle themes live.
-- **Universal Save Manager (100% of DS Games):** Scans your library with real **32×32 Nintendo DS game icons** and banners, lets you create unlimited timestamped `.sav` backups in `/_pico/backups/<Game>/`, restore with automatic safety backup, or delete old slots.
+- **Instant Saves-Only Boot & 4×3 Icon Grid:** Scans only `.sav` files inside `/roms` (same folder where DSpico writes saves) for near-instant loading, displaying 12 real **32×32 Nintendo DS game icons** at once on the bottom touch screen with lazy backup counting.
+- **Clean Menu Modal (`START` or top-right `Menu` button):** Switch **DS Dark / DS Light**, toggle **Saves Only / All ROMs**, rescan `/roms`, or exit cleanly back to **DS Y Launcher**.
 - **Integrated Mario Kart DS Save Editor (`AMC*`):** Sprite-powered visual editor with your **actual in-game 32×32 MKDS Emblem** on the top screen, full encryption & CRC-16 verification, and 1-tap unlocks:
   - **Unlock 100% Everything**
   - **All Characters** (+ Dry Bones, Daisy, Waluigi, **R.O.B.**)
@@ -38,10 +38,10 @@
 | **L / R** | Page jump in game list · `±100` in Value Search |
 | **A / Tap** | Open game · Toggle editor option · Confirm action |
 | **B** | Go back / Cancel |
-| **Y** | Save changes in Mario Kart DS Editor or Value Search (auto-creates safety backup) |
+| **Y** | **Quick Backup** from the icon grid · Save changes in Mario Kart DS Editor or Value Search (auto-creates safety backup) |
 | **X** | Delete selected backup slot · Toggle `16-bit` / `32-bit` in Value Search |
 | **SELECT** | Toggle **DS Dark / DS Light** theme live |
-| **START** | Exit cleanly back to **DS Y Launcher** |
+| **START** | Open / close **Menu** (Appearance, Saves Only / All ROMs, Rescan, Exit to Launcher) |
 
 ---
 

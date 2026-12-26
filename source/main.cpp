@@ -26,6 +26,10 @@ namespace
     int gTopBgId = 0;
     int gBotBgId = 0;
 
+    constexpr int kGridCols = 4;
+    constexpr int kGridRows = 3;
+    constexpr int kGridPerPage = kGridCols * kGridRows; // 12 icons on screen at once
+
     enum class Screen
     {
         Games,
@@ -54,15 +58,19 @@ namespace
     struct AppState
     {
         bool darkTheme = true;
+        bool savesOnly = true;
         bool running = true;
         bool fatOk = false;
+        bool menuOpen = false;
+        int menuSel = 0;
+
         std::string gamesFolder = "/roms";
         std::string userName = "DS Y Checkpoint";
 
         Screen screen = Screen::Games;
         std::vector<GameEntry> games;
         int gameSel = 0;
-        int gameScroll = 0;
+        int gameScrollRow = 0;
 
         int hubSel = 0;
 
@@ -71,7 +79,7 @@ namespace
         int backupScroll = 0;
 
         ConfirmAction confirm = ConfirmAction::None;
-        int confirmSel = 0; // 0 = Confirm, 1 = Cancel
+        int confirmSel = 0;
 
         // MKDS Editor state
         std::vector<uint8_t> rawSaveBuf;
@@ -85,9 +93,9 @@ namespace
         uint32_t editVal = 999;
         std::vector<ValueMatch> valMatches;
         int valMatchSel = 0;
-        bool valPickingOffset = false; // false = edit search target, true = edit selected match value
+        bool valPickingOffset = false;
 
-        // Toast message
+        // Toast notification
         std::string toastText;
         uint16_t toastColor = 0;
         int toastTimer = 0;
@@ -102,7 +110,31 @@ namespace
     {
         app.toastText = msg;
         app.toastColor = color;
-        app.toastTimer = 150; // ~2.5s at 60fps
+        app.toastTimer = 140;
+    }
+
+    void FlushScreens()
+    {
+        DC_FlushRange(gTopBackBuf, sizeof(gTopBackBuf));
+        DC_FlushRange(gBotBackBuf, sizeof(gBotBackBuf));
+        swiWaitForVBlank();
+        dmaCopyHalfWords(3, gTopBackBuf, bgGetGfxPtr(gTopBgId), sizeof(gTopBackBuf));
+        dmaCopyHalfWords(3, gBotBackBuf, bgGetGfxPtr(gBotBgId), sizeof(gBotBackBuf));
+    }
+
+    void DrawLoadingSplash(Canvas& topC, Canvas& botC, bool dark, const char* msg)
+    {
+        const auto& t = dark ? kDarkTheme : kLightTheme;
+        topC.Clear(t.bg);
+        botC.Clear(t.bg);
+
+        topC.DrawRoundedRect(36, 56, 184, 80, 10, t.card, t.cardBorder);
+        topC.BlitSprite16(120, 68, SpriteId::Checkpoint, t);
+        topC.DrawTextCentered(128, 92, "DS Y Checkpoint", t.text, 1);
+        topC.DrawTextCentered(128, 108, msg, t.textMuted, 1);
+
+        botC.DrawTextCentered(128, 92, "Loading...", t.textSubtle, 1);
+        FlushScreens();
     }
 
     std::string ReadConsoleUserName()
@@ -138,6 +170,32 @@ namespace
         }
     }
 
+    void EnsureSelectedLoaded(AppState& app)
+    {
+        if (!app.games.empty() && app.gameSel >= 0 && app.gameSel < static_cast<int>(app.games.size()))
+        {
+            GameLibrary::EnsureBackupCountLoaded(app.games[app.gameSel]);
+        }
+    }
+
+    void SyncGridScroll(AppState& app)
+    {
+        int row = app.gameSel / kGridCols;
+        if (row < app.gameScrollRow) app.gameScrollRow = row;
+        if (row >= app.gameScrollRow + kGridRows) app.gameScrollRow = row - (kGridRows - 1);
+        if (app.gameScrollRow < 0) app.gameScrollRow = 0;
+    }
+
+    void RescanLibrary(AppState& app, Canvas& topC, Canvas& botC)
+    {
+        DrawLoadingSplash(topC, botC, app.darkTheme,
+                          app.savesOnly ? "Scanning saves..." : "Scanning all ROMs...");
+        app.games = GameLibrary::ScanGames(app.gamesFolder, app.savesOnly);
+        app.gameSel = 0;
+        app.gameScrollRow = 0;
+        EnsureSelectedLoaded(app);
+    }
+
     // -------------------------------------------------------------------------
     // Top Screen Rendering
     // -------------------------------------------------------------------------
@@ -147,7 +205,7 @@ namespace
         c.DrawHLine(0, 18, kScreenW, t.cardBorder);
 
         c.BlitSprite16(4, 1, SpriteId::Checkpoint, t);
-        c.DrawTextClipped(23, 5, 118, "DS Y Checkpoint", t.text, 1);
+        c.DrawTextClipped(23, 5, 130, "DS Y Checkpoint", t.text, 1);
 
         time_t now = time(nullptr);
         struct tm* lt = localtime(&now);
@@ -176,18 +234,18 @@ namespace
             c.DrawTextCentered(128, 66, "SD Card Not Ready", t.rose, 1);
             c.DrawTextCentered(128, 86, "Could not mount FAT filesystem.", t.textMuted, 1);
             c.DrawTextCentered(128, 102, "Boot from DS Y Launcher (DSpico).", t.textSubtle, 1);
-            c.DrawTextCentered(128, 122, "Press START to exit.", t.text, 1);
+            c.DrawTextCentered(128, 122, "Press START to open Menu.", t.text, 1);
             return;
         }
 
         if (app.games.empty())
         {
-            c.DrawRoundedRect(14, 44, 228, 104, 8, t.card, t.cardBorder);
-            c.BlitSprite16(120, 56, SpriteId::Checkpoint, t);
-            c.DrawTextCentered(128, 80, "No Nintendo DS ROMs Found", t.text, 1);
-            c.DrawTextCentered(128, 96, ("Folder: " + app.gamesFolder).c_str(), t.textMuted, 1);
-            c.DrawTextCentered(128, 116, "Place .nds games in /roms", t.textSubtle, 1);
-            c.DrawTextCentered(128, 130, "Press START to return.", t.textMuted, 1);
+            c.DrawRoundedRect(14, 42, 228, 108, 8, t.card, t.cardBorder);
+            c.BlitSprite16(120, 54, SpriteId::Checkpoint, t);
+            c.DrawTextCentered(128, 78, app.savesOnly ? "No .sav Files Found" : "No .nds ROMs Found", t.text, 1);
+            c.DrawTextCentered(128, 94, ("Folder: " + app.gamesFolder).c_str(), t.textMuted, 1);
+            c.DrawTextCentered(128, 112, "Play a game once to create a .sav", t.textSubtle, 1);
+            c.DrawTextCentered(128, 128, "Press START for Menu / Exit", t.textMuted, 1);
             return;
         }
 
@@ -195,7 +253,6 @@ namespace
 
         if (app.screen == Screen::MkdsEditor)
         {
-            // Dedicated Mario Kart DS Hero Top Screen with Player Emblem + Completion Stats!
             auto st = app.mkdsSave.GetStats();
 
             c.DrawRoundedRect(10, 26, 236, 56, 8, t.card, t.gold);
@@ -212,7 +269,6 @@ namespace
                 app.mkdsSave.IsDirty() ? "Unsaved changes - Press Y to Save" : "All sections CRC-16 verified",
                 app.mkdsSave.IsDirty() ? t.gold : t.emerald, 1);
 
-            // 2x2 Completion Stat Cards with Sprites
             char b1[32], b2[32], b3[32], b4[32];
             std::snprintf(b1, sizeof(b1), "%d / 12", st.unlockedChars);
             std::snprintf(b2, sizeof(b2), st.kartTier >= 3 ? "All 36" : "Tier %d/3", st.kartTier);
@@ -235,13 +291,13 @@ namespace
         }
         else
         {
-            // Standard Selected Game Hero Card
-            c.DrawRoundedRect(10, 26, 236, 70, 8, t.card, t.cardBorder);
-            c.DrawRoundedRect(18, 36, 44, 44, 7, t.statusBar, t.cardBorder);
+            // Highlighted Game Hero Card
+            c.DrawRoundedRect(10, 26, 236, 72, 8, t.card, g.hasMkdsEditor ? t.gold : t.cardBorder);
+            c.DrawRoundedRect(18, 37, 44, 44, 7, t.statusBar, t.cardBorder);
             if (g.hasIcon)
-                c.BlitNdsIcon32(24, 42, g.iconTiles, g.iconPal);
+                c.BlitNdsIcon32(24, 43, g.iconTiles, g.iconPal);
             else
-                c.BlitSprite16(32, 50, SpriteId::Checkpoint, t);
+                c.BlitSprite16(32, 51, SpriteId::Checkpoint, t);
 
             c.DrawTextClipped(70, 36, 168, g.title.c_str(), t.text, 1);
             if (!g.subtitle.empty())
@@ -249,40 +305,37 @@ namespace
             else
                 c.DrawTextClipped(70, 49, 168, g.fileName.c_str(), t.textMuted, 1);
 
-            // GameCode & Save pills
-            c.DrawRoundedFill(70, 66, 38, 16, 4, t.pill);
-            c.DrawTextCentered(89, 70, g.gameCode[0] ? g.gameCode : "NDS", t.textMuted, 1);
+            c.DrawRoundedFill(70, 67, 38, 16, 4, t.pill);
+            c.DrawTextCentered(89, 71, g.gameCode[0] ? g.gameCode : "SAV", t.textMuted, 1);
 
             std::string savStr = GameLibrary::FormatSize(g.saveSize);
             int savW = std::max(48, c.MeasureText(savStr.c_str()) + 12);
-            c.DrawRoundedFill(114, 66, savW, 16, 4, t.pill);
-            c.DrawTextCentered(114 + savW / 2, 70, savStr.c_str(), g.hasSave ? t.emerald : t.textSubtle, 1);
+            c.DrawRoundedFill(114, 67, savW, 16, 4, t.pill);
+            c.DrawTextCentered(114 + savW / 2, 71, savStr.c_str(), g.hasSave ? t.emerald : t.textSubtle, 1);
 
-            // Status / Editor Info Card
-            c.DrawRoundedRect(10, 104, 236, 58, 8, t.card, g.hasMkdsEditor ? t.gold : t.cardBorder);
-
+            // Save Details Card
+            c.DrawRoundedRect(10, 106, 236, 56, 8, t.card, t.cardBorder);
+            int bkCount = std::max(0, g.backupCount);
             char bkBuf[48];
-            std::snprintf(bkBuf, sizeof(bkBuf), "Backups: %d slot%s", g.backupCount, g.backupCount == 1 ? "" : "s");
-            c.BlitSprite16(18, 112, SpriteId::Backup, t);
-            c.DrawText(40, 116, bkBuf, t.text, 1);
+            std::snprintf(bkBuf, sizeof(bkBuf), "Backups: %d slot%s", bkCount, bkCount == 1 ? "" : "s");
+            c.BlitSprite16(18, 113, SpriteId::Backup, t);
+            c.DrawText(40, 117, bkBuf, t.text, 1);
 
             if (g.hasMkdsEditor)
             {
-                c.BlitSprite16(18, 134, SpriteId::Trophy, t);
-                c.DrawText(40, 138, "Integrated MKDS Editor Ready!", t.gold, 1);
+                c.BlitSprite16(18, 135, SpriteId::Trophy, t);
+                c.DrawText(40, 139, "Mario Kart DS Save Editor Ready", t.gold, 1);
             }
             else
             {
-                c.BlitSprite16(18, 134, SpriteId::Search, t);
-                c.DrawText(40, 138, "Backup, Restore & Value Search", t.textMuted, 1);
+                c.BlitSprite16(18, 135, SpriteId::Search, t);
+                c.DrawText(40, 139, "Backup, Restore & Value Search", t.textMuted, 1);
             }
 
-            // Footer hints
-            c.DrawTextClipped(12, 170, 232, g.savPath.c_str(), t.textSubtle, 1);
-            c.DrawTextCentered(128, 181, "SELECT: Theme   START: Exit to Launcher", t.textSubtle, 1);
+            c.DrawTextClipped(12, 169, 232, g.savPath.c_str(), t.textSubtle, 1);
+            c.DrawTextCentered(128, 181, "A: Open   Y: Quick Backup   START: Menu", t.textSubtle, 1);
         }
 
-        // Floating Toast Notification
         if (app.toastTimer > 0 && !app.toastText.empty())
         {
             int tw = std::min(236, c.MeasureText(app.toastText.c_str()) + 24);
@@ -302,12 +355,13 @@ namespace
         std::string sub;
         bool enabled;
         bool highlight;
-        int actionId; // 0=Backup, 1=Restore, 2=MKDS, 3=ValueSearch
+        int actionId;
     };
 
     std::vector<HubItem> BuildHubItems(const AppState& app)
     {
         const GameEntry& g = app.games[app.gameSel];
+        int bkCount = std::max(0, g.backupCount);
         std::vector<HubItem> items;
         items.push_back({
             SpriteId::Backup,
@@ -316,12 +370,12 @@ namespace
             g.hasSave, false, 0
         });
         char bkSub[48];
-        std::snprintf(bkSub, sizeof(bkSub), "%d saved slot%s in /_pico/backups", g.backupCount, g.backupCount == 1 ? "" : "s");
+        std::snprintf(bkSub, sizeof(bkSub), "%d saved slot%s in /_pico/backups", bkCount, bkCount == 1 ? "" : "s");
         items.push_back({
             SpriteId::Restore,
             "Restore / Manage Backups",
             bkSub,
-            g.backupCount > 0, false, 1
+            bkCount > 0, false, 1
         });
         if (g.hasMkdsEditor)
         {
@@ -348,9 +402,43 @@ namespace
         c.DrawTextClipped(10, 8, 174, title, t.text, 1);
         if (rightBtn && rightBtn[0])
         {
-            int bw = c.MeasureText(rightBtn) + 12;
+            int bw = c.MeasureText(rightBtn) + 14;
             c.DrawRoundedRect(kScreenW - bw - 8, 4, bw, 16, 4, t.pill, t.cardBorder);
-            c.DrawTextCentered(kScreenW - bw / 2 - 8, 8, rightBtn, t.textMuted, 1);
+            c.DrawTextCentered(kScreenW - bw / 2 - 8, 8, rightBtn, t.text, 1);
+        }
+    }
+
+    void DrawMenuOverlay(Canvas& c, const AppState& app, const ThemePalette& t)
+    {
+        // Clean minimalist Menu card
+        c.DrawRoundedRect(18, 26, 220, 142, 10, t.statusBar, t.cardBorderSelected);
+        c.DrawText(30, 36, "Menu", t.text, 1);
+        c.DrawTextRight(226, 36, "B: Close", t.textSubtle, 1);
+        c.DrawHLine(28, 49, 200, t.cardBorder);
+
+        const char* labels[4] = {
+            "Appearance",
+            "Show Games",
+            "Rescan Folder",
+            "Exit to Launcher"
+        };
+        const char* values[4] = {
+            app.darkTheme ? "DS Dark" : "DS Light",
+            app.savesOnly ? "Saves Only" : "All ROMs",
+            "Refresh",
+            "Quit"
+        };
+
+        for (int i = 0; i < 4; ++i)
+        {
+            int y = 56 + i * 26;
+            bool sel = (i == app.menuSel);
+            uint16_t fill = sel ? t.cardSelected : t.card;
+            uint16_t border = sel ? t.cardBorderSelected : t.cardBorder;
+            c.DrawRoundedRect(28, y, 200, 22, 5, fill, border);
+            uint16_t lcol = (i == 3) ? t.rose : t.text;
+            c.DrawText(36, y + 7, labels[i], lcol, 1);
+            c.DrawTextRight(220, y + 7, values[i], i == 3 ? t.rose : t.textMuted, 1);
         }
     }
 
@@ -391,58 +479,90 @@ namespace
 
         if (!app.fatOk || app.games.empty())
         {
-            DrawBottomHeader(c, t, "DS Y Checkpoint", "START: Exit");
-            c.DrawRoundedRect(24, 72, 208, 48, 8, t.card, t.cardBorder);
-            c.DrawTextCentered(128, 92, "Tap or press START to return", t.textMuted, 1);
+            DrawBottomHeader(c, t, app.savesOnly ? "Saves (0)" : "Games (0)", "Menu");
+            c.DrawRoundedRect(24, 70, 208, 52, 8, t.card, t.cardBorder);
+            c.DrawTextCentered(128, 86, app.savesOnly ? "No .sav files in /roms" : "No ROMs in /roms", t.textMuted, 1);
+            c.DrawTextCentered(128, 102, "Tap Menu (or START) for options", t.textSubtle, 1);
+            if (app.menuOpen) DrawMenuOverlay(c, app, t);
             return;
         }
 
         if (app.screen == Screen::Games)
         {
             char hdr[40];
-            std::snprintf(hdr, sizeof(hdr), "Games (%d)", static_cast<int>(app.games.size()));
-            DrawBottomHeader(c, t, hdr, app.darkTheme ? "DS Dark" : "DS Light");
+            std::snprintf(hdr, sizeof(hdr), "%s (%d)",
+                          app.savesOnly ? "Saves" : "Games",
+                          static_cast<int>(app.games.size()));
+            DrawBottomHeader(c, t, hdr, "Menu");
 
-            const int visible = 4;
-            for (int i = 0; i < visible; ++i)
+            // 4x3 Minimalist Icon Grid (real 32x32 DS game icons!)
+            const int tileW = 54;
+            const int tileH = 44;
+            const int gapX = 6;
+            const int gapY = 6;
+            const int startX = 11;
+            const int startY = 30;
+
+            for (int r = 0; r < kGridRows; ++r)
             {
-                int idx = app.gameScroll + i;
-                if (idx >= static_cast<int>(app.games.size())) break;
-                const auto& g = app.games[idx];
-                int y = 30 + i * 39;
-                bool sel = (idx == app.gameSel);
-
-                c.DrawRoundedRect(8, y, 240, 36, 7,
-                    sel ? t.cardSelected : t.card,
-                    sel ? t.cardBorderSelected : t.cardBorder);
-
-                if (g.hasIcon)
-                    c.BlitNdsIcon32(13, y + 2, g.iconTiles, g.iconPal);
-                else
-                    c.BlitSprite16(21, y + 10, SpriteId::Checkpoint, t);
-
-                int textW = g.hasMkdsEditor ? 164 : 182;
-                c.DrawTextClipped(51, y + 7, textW, g.title.c_str(), t.text, 1);
-
-                char meta[48];
-                std::snprintf(meta, sizeof(meta), "%s  -  %d bk",
-                    GameLibrary::FormatSize(g.saveSize).c_str(), g.backupCount);
-                c.DrawTextClipped(51, y + 20, textW, meta, g.hasSave ? t.textMuted : t.textSubtle, 1);
-
-                if (g.hasMkdsEditor)
+                for (int col = 0; col < kGridCols; ++col)
                 {
-                    c.BlitSprite16(224, y + 10, SpriteId::Trophy, t);
+                    int idx = (app.gameScrollRow + r) * kGridCols + col;
+                    if (idx >= static_cast<int>(app.games.size())) break;
+
+                    const auto& g = app.games[idx];
+                    int x = startX + col * (tileW + gapX);
+                    int y = startY + r * (tileH + gapY);
+                    bool sel = (idx == app.gameSel);
+
+                    uint16_t fill = sel ? t.cardSelected : t.card;
+                    uint16_t border = sel ? t.cardBorderSelected : (g.hasMkdsEditor ? t.gold : t.cardBorder);
+                    c.DrawRoundedRect(x, y, tileW, tileH, 8, fill, border);
+                    if (sel)
+                    {
+                        // Crisp double-thickness selection outline
+                        c.DrawRoundedRect(x + 1, y + 1, tileW - 2, tileH - 2, 7, fill, t.cardBorderSelected);
+                    }
+
+                    // Centered 32x32 game icon
+                    if (g.hasIcon)
+                    {
+                        c.BlitNdsIcon32(x + (tileW - 32) / 2, y + (tileH - 32) / 2, g.iconTiles, g.iconPal);
+                    }
+                    else
+                    {
+                        c.BlitSprite16(x + (tileW - 16) / 2, y + (tileH - 16) / 2, SpriteId::Checkpoint, t);
+                    }
+
+                    // Corner badge pip: gold for MKDS Editor, emerald dot for standard .sav
+                    if (g.hasMkdsEditor)
+                    {
+                        c.FillRect(x + tileW - 9, y + 4, 5, 5, t.gold);
+                    }
+                    else if (g.hasSave)
+                    {
+                        c.FillRect(x + tileW - 8, y + 5, 4, 4, t.emerald);
+                    }
                 }
             }
 
-            // Subtle scroll indicator
-            if (static_cast<int>(app.games.size()) > visible)
+            // Bottom subtle footer showing selected game name + page indicator
+            int totalRows = (static_cast<int>(app.games.size()) + kGridCols - 1) / kGridCols;
+            c.FillRect(0, 178, kScreenW, 14, t.statusBar);
+            c.DrawHLine(0, 178, kScreenW, t.cardBorder);
+            c.DrawTextClipped(8, 181, 196, app.games[app.gameSel].title.c_str(), t.textMuted, 1);
+
+            if (totalRows > kGridRows)
             {
-                int trackH = 148;
-                int thumbH = std::max(16, trackH * visible / static_cast<int>(app.games.size()));
-                int maxScroll = static_cast<int>(app.games.size()) - visible;
-                int thumbY = 32 + (trackH - thumbH) * app.gameScroll / std::max(1, maxScroll);
-                c.FillRect(251, thumbY, 3, thumbH, t.textSubtle);
+                char pg[24];
+                int curPage = (app.gameScrollRow / kGridRows) + 1;
+                int maxPage = (totalRows + kGridRows - 1) / kGridRows;
+                std::snprintf(pg, sizeof(pg), "%d/%d", curPage, maxPage);
+                c.DrawTextRight(248, 181, pg, t.textSubtle, 1);
+            }
+            else
+            {
+                c.DrawTextRight(248, 181, "A:Open", t.textSubtle, 1);
             }
         }
         else if (app.screen == Screen::GameHub)
@@ -533,7 +653,6 @@ namespace
                                    rows[idx].on ? t.accentText : t.textMuted, 1);
             }
 
-            // Bottom Save / Back bar
             uint16_t saveFill = app.mkdsSave.IsDirty() ? t.emerald : t.card;
             uint16_t saveTxt = app.mkdsSave.IsDirty() ? t.accentText : t.textMuted;
             c.DrawRoundedRect(10, 162, 154, 24, 6, saveFill, app.mkdsSave.IsDirty() ? t.emerald : t.cardBorder);
@@ -548,14 +667,12 @@ namespace
 
             if (!app.valPickingOffset)
             {
-                // Step 1: pick value and search
                 c.DrawRoundedRect(10, 30, 236, 46, 7, t.card, t.cardBorder);
                 c.DrawText(18, 37, "Search value in .sav (X: 16/32-bit):", t.textMuted, 1);
                 char vbuf[32];
                 std::snprintf(vbuf, sizeof(vbuf), "%lu", static_cast<unsigned long>(app.searchVal));
                 c.DrawTextCentered(128, 52, vbuf, t.text, 2);
 
-                // Quick delta buttons (-100, -10, -1, +1, +10, +100)
                 const char* labels[6] = {"-100", "-10", "-1", "+1", "+10", "+100"};
                 for (int i = 0; i < 6; ++i)
                 {
@@ -564,11 +681,9 @@ namespace
                     c.DrawTextCentered(bx + 18, 89, labels[i], t.text, 1);
                 }
 
-                // Search button
                 c.DrawRoundedRect(10, 110, 236, 24, 6, t.sky, t.sky);
                 c.DrawTextCentered(128, 118, "A: Search Value in .sav", t.accentText, 1);
 
-                // Match summary
                 char mbuf[64];
                 std::snprintf(mbuf, sizeof(mbuf), "Matches found: %d (tap or press Y to edit)",
                               static_cast<int>(app.valMatches.size()));
@@ -577,7 +692,6 @@ namespace
             }
             else
             {
-                // Step 2: browse matching offset & patch value
                 const auto& m = app.valMatches[app.valMatchSel];
                 char hdr[64];
                 std::snprintf(hdr, sizeof(hdr), "Match %d/%d  @ 0x%05lX",
@@ -606,6 +720,11 @@ namespace
                 c.DrawTextCentered(209, 165, "B: Back", t.text, 1);
             }
         }
+
+        if (app.menuOpen)
+        {
+            DrawMenuOverlay(c, app, t);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -624,7 +743,7 @@ namespace
         auto& g = app.games[app.gameSel];
         const auto& t = ActiveTheme(app);
 
-        if (actionId == 0) // Backup Now
+        if (actionId == 0)
         {
             std::string name;
             if (GameLibrary::CreateBackup(g, false, name))
@@ -637,7 +756,7 @@ namespace
                 ShowToast(app, "Backup failed!", t.rose);
             }
         }
-        else if (actionId == 1) // Manage Backups
+        else if (actionId == 1)
         {
             app.backups = GameLibrary::ListBackups(g);
             app.backupSel = 0;
@@ -645,7 +764,7 @@ namespace
             app.confirm = ConfirmAction::None;
             app.screen = Screen::Backups;
         }
-        else if (actionId == 2) // MKDS Editor
+        else if (actionId == 2)
         {
             if (!GameLibrary::ReadFileAll(g.savPath, app.rawSaveBuf))
             {
@@ -662,7 +781,7 @@ namespace
             app.mkdsScroll = 0;
             app.screen = Screen::MkdsEditor;
         }
-        else if (actionId == 3) // Value Search
+        else if (actionId == 3)
         {
             if (!GameLibrary::ReadFileAll(g.savPath, app.rawSaveBuf))
             {
@@ -740,37 +859,91 @@ namespace
         v = static_cast<uint32_t>(nv);
     }
 
+    void ActivateMenuRow(AppState& app, int row, Canvas& topC, Canvas& botC)
+    {
+        const auto& t = ActiveTheme(app);
+        if (row == 0)
+        {
+            app.darkTheme = !app.darkTheme;
+            ShowToast(app, app.darkTheme ? "Theme: DS Dark" : "Theme: DS Light", ActiveTheme(app).text);
+        }
+        else if (row == 1)
+        {
+            app.savesOnly = !app.savesOnly;
+            app.menuOpen = false;
+            app.screen = Screen::Games;
+            if (app.fatOk) RescanLibrary(app, topC, botC);
+            ShowToast(app, app.savesOnly ? "Showing Saves Only" : "Showing All ROMs", t.text);
+        }
+        else if (row == 2)
+        {
+            app.menuOpen = false;
+            app.screen = Screen::Games;
+            if (app.fatOk) RescanLibrary(app, topC, botC);
+            ShowToast(app, "Refreshed /roms!", t.emerald);
+        }
+        else if (row == 3)
+        {
+            app.running = false;
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Input Handling
     // -------------------------------------------------------------------------
-    void HandleInput(AppState& app, uint32_t down, uint32_t rep, bool tapped, int tx, int ty)
+    void HandleInput(AppState& app, uint32_t down, uint32_t rep, bool tapped, int tx, int ty, Canvas& topC, Canvas& botC)
     {
         const auto& t = ActiveTheme(app);
 
+        // Toggle Menu modal with START
         if (down & KEY_START)
         {
-            app.running = false;
-            return;
-        }
-        if (down & KEY_SELECT)
-        {
-            app.darkTheme = !app.darkTheme;
-            ShowToast(app, app.darkTheme ? "Theme: DS Dark" : "Theme: DS Light", t.text);
+            app.menuOpen = !app.menuOpen;
+            app.menuSel = 0;
             return;
         }
 
-        if (!app.fatOk || app.games.empty())
+        if (app.menuOpen)
         {
-            if (tapped) app.running = false;
+            if (rep & KEY_DOWN) app.menuSel = (app.menuSel + 1) % 4;
+            if (rep & KEY_UP)   app.menuSel = (app.menuSel + 3) % 4;
+            if (down & KEY_B) { app.menuOpen = false; return; }
+            if (down & KEY_A) { ActivateMenuRow(app, app.menuSel, topC, botC); return; }
+            if (tapped)
+            {
+                if (!Rect{18, 26, 220, 142}.Contains(tx, ty))
+                {
+                    app.menuOpen = false;
+                    return;
+                }
+                if (ty < 50 && tx > 170) { app.menuOpen = false; return; }
+                for (int i = 0; i < 4; ++i)
+                {
+                    if (Rect{28, 56 + i * 26, 200, 22}.Contains(tx, ty))
+                    {
+                        app.menuSel = i;
+                        ActivateMenuRow(app, i, topC, botC);
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+
+        if (down & KEY_SELECT)
+        {
+            app.darkTheme = !app.darkTheme;
+            ShowToast(app, app.darkTheme ? "Theme: DS Dark" : "Theme: DS Light", ActiveTheme(app).text);
             return;
         }
 
         // Top-right header button hit-test
-        if (tapped && ty < 24 && tx > 180)
+        if (tapped && ty < 24 && tx > 184)
         {
-            if (app.screen == Screen::Games)
+            if (app.screen == Screen::Games || !app.fatOk || app.games.empty())
             {
-                app.darkTheme = !app.darkTheme;
+                app.menuOpen = true;
+                app.menuSel = 0;
                 return;
             }
             else if (app.screen == Screen::ValueEditor)
@@ -786,28 +959,71 @@ namespace
             }
         }
 
+        if (!app.fatOk || app.games.empty())
+            return;
+
         if (app.screen == Screen::Games)
         {
             int count = static_cast<int>(app.games.size());
-            if (rep & KEY_DOWN) app.gameSel = (app.gameSel + 1) % count;
-            if (rep & KEY_UP)   app.gameSel = (app.gameSel - 1 + count) % count;
-            if (rep & KEY_R)    app.gameSel = std::min(count - 1, app.gameSel + 4);
-            if (rep & KEY_L)    app.gameSel = std::max(0, app.gameSel - 4);
+            int prevSel = app.gameSel;
 
-            if (app.gameSel < app.gameScroll) app.gameScroll = app.gameSel;
-            if (app.gameSel >= app.gameScroll + 4) app.gameScroll = app.gameSel - 3;
+            if (rep & KEY_RIGHT) app.gameSel = std::min(count - 1, app.gameSel + 1);
+            if (rep & KEY_LEFT)  app.gameSel = std::max(0, app.gameSel - 1);
+            if (rep & KEY_DOWN)  app.gameSel = std::min(count - 1, app.gameSel + kGridCols);
+            if (rep & KEY_UP)    app.gameSel = std::max(0, app.gameSel - kGridCols);
+            if (rep & KEY_R)     app.gameSel = std::min(count - 1, app.gameSel + kGridPerPage);
+            if (rep & KEY_L)     app.gameSel = std::max(0, app.gameSel - kGridPerPage);
 
-            if (tapped && ty >= 30)
+            if (tapped && tx >= 11 && ty >= 30 && ty < 176)
             {
-                int row = (ty - 30) / 39;
-                int idx = app.gameScroll + row;
-                if (row >= 0 && row < 4 && idx < count)
+                const int tileW = 54, tileH = 44, gapX = 6, gapY = 6, startX = 11, startY = 30;
+                int col = (tx - startX) / (tileW + gapX);
+                int row = (ty - startY) / (tileH + gapY);
+                if (col >= 0 && col < kGridCols && row >= 0 && row < kGridRows)
                 {
-                    if (idx == app.gameSel) OpenGameHub(app);
-                    else app.gameSel = idx;
+                    int localX = (tx - startX) % (tileW + gapX);
+                    int localY = (ty - startY) % (tileH + gapY);
+                    int idx = (app.gameScrollRow + row) * kGridCols + col;
+                    if (localX >= 0 && localX < tileW && localY >= 0 && localY < tileH && idx < count)
+                    {
+                        if (idx == app.gameSel)
+                        {
+                            OpenGameHub(app);
+                            return;
+                        }
+                        else
+                        {
+                            app.gameSel = idx;
+                        }
+                    }
                 }
             }
-            if (down & KEY_A) OpenGameHub(app);
+
+            if (app.gameSel != prevSel)
+            {
+                SyncGridScroll(app);
+                EnsureSelectedLoaded(app);
+            }
+
+            if (down & KEY_Y)
+            {
+                // 1-tap Quick Backup right from the icon grid!
+                auto& g = app.games[app.gameSel];
+                std::string name;
+                if (g.hasSave && GameLibrary::CreateBackup(g, false, name))
+                {
+                    GameLibrary::RefreshGameSaveState(g);
+                    ShowToast(app, "Quick backup saved!", t.emerald);
+                }
+                else
+                {
+                    ShowToast(app, g.hasSave ? "Backup failed!" : "No .sav to back up", t.rose);
+                }
+            }
+            else if (down & KEY_A)
+            {
+                OpenGameHub(app);
+            }
         }
         else if (app.screen == Screen::GameHub)
         {
@@ -1030,7 +1246,6 @@ namespace
 
 int main(int argc, char** argv)
 {
-    // Top screen = Sub engine, Bottom screen (touch) = Main engine
     videoSetMode(MODE_5_2D);
     videoSetModeSub(MODE_5_2D);
     vramSetBankA(VRAM_A_MAIN_BG);
@@ -1042,6 +1257,12 @@ int main(int argc, char** argv)
 
     keysSetRepeat(22, 6);
 
+    Canvas topCanvas(gTopBackBuf);
+    Canvas botCanvas(gBotBackBuf);
+
+    // Show immediate splash before SD mount & fast save scan (never a black screen!)
+    DrawLoadingSplash(topCanvas, botCanvas, true, "Scanning saves...");
+
     AppState app;
     app.userName = ReadConsoleUserName();
     app.fatOk = fatInitDefault();
@@ -1052,11 +1273,11 @@ int main(int argc, char** argv)
         AppConfig cfg = GameLibrary::LoadPicoConfig();
         app.darkTheme = cfg.darkTheme;
         app.gamesFolder = cfg.gamesFolder;
-        app.games = GameLibrary::ScanGames(app.gamesFolder);
+        if (!app.darkTheme)
+            DrawLoadingSplash(topCanvas, botCanvas, false, "Scanning saves...");
+        app.games = GameLibrary::ScanGames(app.gamesFolder, app.savesOnly);
+        EnsureSelectedLoaded(app);
     }
-
-    Canvas topCanvas(gTopBackBuf);
-    Canvas botCanvas(gBotBackBuf);
 
     while (app.running)
     {
@@ -1067,19 +1288,13 @@ int main(int argc, char** argv)
         bool tapped = (down & KEY_TOUCH) != 0;
         if (tapped) touchRead(&touch);
 
-        HandleInput(app, down, rep, tapped, touch.px, touch.py);
+        HandleInput(app, down, rep, tapped, touch.px, touch.py, topCanvas, botCanvas);
 
         if (app.toastTimer > 0) app.toastTimer--;
 
         DrawTopScreen(topCanvas, app);
         DrawBottomScreen(botCanvas, app);
-
-        DC_FlushRange(gTopBackBuf, sizeof(gTopBackBuf));
-        DC_FlushRange(gBotBackBuf, sizeof(gBotBackBuf));
-
-        swiWaitForVBlank();
-        dmaCopyHalfWords(3, gTopBackBuf, bgGetGfxPtr(gTopBgId), sizeof(gTopBackBuf));
-        dmaCopyHalfWords(3, gBotBackBuf, bgGetGfxPtr(gBotBgId), sizeof(gBotBackBuf));
+        FlushScreens();
     }
 
     return 0;

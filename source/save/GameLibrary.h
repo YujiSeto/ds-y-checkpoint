@@ -21,13 +21,14 @@ namespace save
         std::string subtitle;
         char gameCode[5] = {0, 0, 0, 0, 0};
 
+        bool hasRom = false;
         bool hasIcon = false;
         uint8_t iconTiles[512] = {};
         uint16_t iconPal[16] = {};
 
         bool hasSave = false;
         uint32_t saveSize = 0;
-        int backupCount = 0;
+        int backupCount = -1; // -1 = lazy (not yet counted)
         bool hasMkdsEditor = false;
     };
 
@@ -46,9 +47,14 @@ namespace save
         static void InitDrivePrefix();
         static const std::string& GetDrivePrefix();
         static AppConfig LoadPicoConfig();
-        static std::vector<GameEntry> ScanGames(const std::string& preferredFolder);
 
+        // Fast single-pass scan. When savesOnly == true, only .sav files (and their matching .nds icons) are loaded.
+        static std::vector<GameEntry> ScanGames(const std::string& preferredFolder, bool savesOnly = true);
+
+        // Lazy-loads backup count & fresh save size for a single entry
+        static void EnsureBackupCountLoaded(GameEntry& game);
         static void RefreshGameSaveState(GameEntry& game);
+
         static std::string GetBackupDir(const GameEntry& game);
         static std::vector<BackupEntry> ListBackups(const GameEntry& game);
 
