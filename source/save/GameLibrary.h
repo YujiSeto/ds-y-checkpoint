@@ -61,6 +61,7 @@ namespace save
         static bool CreateBackup(const GameEntry& game, bool isAuto, std::string& outName);
         static bool RestoreBackup(const GameEntry& game, const BackupEntry& backup, std::string& outError);
         static bool DeleteBackup(const BackupEntry& backup);
+        static bool DeleteSave(const GameEntry& game);
 
         static bool ReadFileAll(const std::string& path, std::vector<uint8_t>& outBuf);
         static bool WriteFileSafe(const std::string& path, const uint8_t* data, size_t size);

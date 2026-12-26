@@ -39,7 +39,7 @@
 | **A / Tap** | Open game · Toggle editor option · Confirm action |
 | **B** | Go back / Cancel |
 | **Y** | **Quick Backup** from the icon grid · Save changes in Mario Kart DS Editor or Value Search (auto-creates safety backup) |
-| **X** | Delete selected backup slot · Toggle `16-bit` / `32-bit` in Value Search |
+| **X** | **Delete Save (`.sav`)** from the icon grid (with confirmation) · Delete selected backup slot · Toggle `16-bit` / `32-bit` in Value Search |
 | **SELECT** | Toggle **DS Dark / DS Light** theme live |
 | **START** | Open / close **Menu** (Appearance, Saves Only / All ROMs, Rescan, Exit to Launcher) |
 

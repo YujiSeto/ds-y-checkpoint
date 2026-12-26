@@ -44,6 +44,7 @@ namespace
         None,
         RestoreBackup,
         DeleteBackup,
+        DeleteActiveSave,
     };
 
     struct Rect
@@ -333,7 +334,7 @@ namespace
             }
 
             c.DrawTextClipped(12, 169, 232, g.savPath.c_str(), t.textSubtle, 1);
-            c.DrawTextCentered(128, 181, "A: Open   Y: Quick Backup   START: Menu", t.textSubtle, 1);
+            c.DrawTextCentered(128, 181, "A: Open  Y: Backup  X: Del  START: Menu", t.textSubtle, 1);
         }
 
         if (app.toastTimer > 0 && !app.toastText.empty())
@@ -355,6 +356,7 @@ namespace
         std::string sub;
         bool enabled;
         bool highlight;
+        bool danger;
         int actionId;
     };
 
@@ -367,7 +369,7 @@ namespace
             SpriteId::Backup,
             "Backup Save Now",
             g.hasSave ? "Create timestamped .sav snapshot" : "No .sav file found yet",
-            g.hasSave, false, 0
+            g.hasSave, false, false, 0
         });
         char bkSub[48];
         std::snprintf(bkSub, sizeof(bkSub), "%d saved slot%s in /_pico/backups", bkCount, bkCount == 1 ? "" : "s");
@@ -375,7 +377,7 @@ namespace
             SpriteId::Restore,
             "Restore / Manage Backups",
             bkSub,
-            bkCount > 0, false, 1
+            bkCount > 0, false, false, 1
         });
         if (g.hasMkdsEditor)
         {
@@ -383,14 +385,20 @@ namespace
                 SpriteId::Trophy,
                 "Mario Kart DS Save Editor",
                 g.hasSave ? "Unlock Drivers, Karts, Cups & 3-Star" : "Play once to create a .sav file",
-                g.hasSave, true, 2
+                g.hasSave, true, false, 2
             });
         }
         items.push_back({
             SpriteId::Search,
             "Value Search / Patcher",
             g.hasSave ? "Find & edit 16/32-bit values in .sav" : "No .sav file found yet",
-            g.hasSave, false, 3
+            g.hasSave, false, false, 3
+        });
+        items.push_back({
+            SpriteId::Trash,
+            "Delete Save (.sav)",
+            g.hasSave ? "Erase active .sav (backups stay safe)" : "No .sav file found yet",
+            g.hasSave, false, true, 4
         });
         return items;
     }
@@ -444,32 +452,40 @@ namespace
 
     void DrawConfirmModal(Canvas& c, const AppState& app, const ThemePalette& t)
     {
-        c.DrawRoundedRect(20, 44, 216, 104, 10, t.statusBar,
-            app.confirm == ConfirmAction::DeleteBackup ? t.rose : t.sky);
+        bool isDelete = (app.confirm == ConfirmAction::DeleteBackup ||
+                         app.confirm == ConfirmAction::DeleteActiveSave);
+        c.DrawRoundedRect(18, 38, 220, 114, 10, t.statusBar, isDelete ? t.rose : t.sky);
 
         if (app.confirm == ConfirmAction::RestoreBackup)
         {
-            c.BlitSprite16(120, 54, SpriteId::Restore, t);
-            c.DrawTextCentered(128, 76, "Restore this backup?", t.text, 1);
-            c.DrawTextCentered(128, 90, "Current .sav will be auto-backed up.", t.textMuted, 1);
+            c.BlitSprite16(120, 46, SpriteId::Restore, t);
+            c.DrawTextCentered(128, 68, "Restore this backup?", t.text, 1);
+            c.DrawTextCentered(128, 82, "Current .sav will be auto-backed up.", t.textMuted, 1);
+        }
+        else if (app.confirm == ConfirmAction::DeleteActiveSave)
+        {
+            c.BlitSprite16(120, 46, SpriteId::Trash, t);
+            c.DrawTextCentered(128, 68, "Delete game .sav file?", t.rose, 1);
+            c.DrawTextCentered(128, 82, "Backups in /_pico/backups stay safe.", t.textMuted, 1);
         }
         else
         {
-            c.BlitSprite16(120, 54, SpriteId::Trash, t);
-            c.DrawTextCentered(128, 76, "Delete this backup?", t.rose, 1);
-            c.DrawTextCentered(128, 90, "This cannot be undone.", t.textMuted, 1);
+            c.BlitSprite16(120, 46, SpriteId::Trash, t);
+            c.DrawTextCentered(128, 68, "Delete this backup?", t.rose, 1);
+            c.DrawTextCentered(128, 82, "This cannot be undone.", t.textMuted, 1);
         }
 
-        uint16_t okFill = (app.confirmSel == 0)
-            ? (app.confirm == ConfirmAction::DeleteBackup ? t.rose : t.emerald)
-            : t.card;
-        uint16_t okTxt = (app.confirmSel == 0) ? t.accentText : t.text;
-        c.DrawRoundedRect(34, 112, 88, 24, 6, okFill, t.cardBorderSelected);
-        c.DrawTextCentered(78, 120, app.confirm == ConfirmAction::DeleteBackup ? "A: Delete" : "A: Restore", okTxt, 1);
+        uint16_t okFill = (app.confirmSel == 0) ? (isDelete ? t.rose : t.emerald) : t.card;
+        uint16_t okBorder = (app.confirmSel == 0) ? (isDelete ? t.rose : t.emerald) : t.cardBorder;
+        uint16_t okTxt = (app.confirmSel == 0) ? t.accentText : (isDelete ? t.rose : t.text);
+        c.DrawRoundedRect(32, 102, 90, 24, 6, okFill, okBorder);
+        c.DrawTextCentered(77, 110, isDelete ? "Delete" : "Restore", okTxt, 1);
 
         uint16_t caFill = (app.confirmSel == 1) ? t.cardSelected : t.card;
-        c.DrawRoundedRect(134, 112, 88, 24, 6, caFill, app.confirmSel == 1 ? t.cardBorderSelected : t.cardBorder);
-        c.DrawTextCentered(178, 120, "B: Cancel", t.text, 1);
+        c.DrawRoundedRect(134, 102, 90, 24, 6, caFill, app.confirmSel == 1 ? t.cardBorderSelected : t.cardBorder);
+        c.DrawTextCentered(179, 110, "Cancel", t.text, 1);
+
+        c.DrawTextCentered(128, 135, "Left/Right + A   |   B: Cancel", t.textSubtle, 1);
     }
 
     void DrawBottomScreen(Canvas& c, const AppState& app)
@@ -570,16 +586,26 @@ namespace
             const auto& g = app.games[app.gameSel];
             DrawBottomHeader(c, t, g.title.c_str(), "B: Back");
             auto items = BuildHubItems(app);
+            bool compact = (items.size() >= 5);
+            int startY = compact ? 29 : 32;
+            int stepY  = compact ? 31 : 38;
+            int cardH  = compact ? 28 : 33;
+            int sprOff = compact ? 6 : 8;
+            int tOff   = compact ? 4 : 6;
+            int sOff   = compact ? 16 : 18;
+
             for (size_t i = 0; i < items.size(); ++i)
             {
-                int y = 32 + static_cast<int>(i) * 38;
+                int y = startY + static_cast<int>(i) * stepY;
                 bool sel = (static_cast<int>(i) == app.hubSel);
-                uint16_t border = sel ? t.cardBorderSelected : (items[i].highlight ? t.gold : t.cardBorder);
-                c.DrawRoundedRect(10, y, 236, 33, 7, sel ? t.cardSelected : t.card, border);
-                c.BlitSprite16(18, y + 8, items[i].sprite, t);
-                uint16_t titleCol = !items[i].enabled ? t.textSubtle : (items[i].highlight ? t.gold : t.text);
-                c.DrawTextClipped(40, y + 6, 196, items[i].title, titleCol, 1);
-                c.DrawTextClipped(40, y + 18, 196, items[i].sub.c_str(), t.textMuted, 1);
+                uint16_t border = sel ? t.cardBorderSelected
+                                      : (items[i].highlight ? t.gold : (items[i].danger && items[i].enabled ? t.rose : t.cardBorder));
+                c.DrawRoundedRect(10, y, 236, cardH, 7, sel ? t.cardSelected : t.card, border);
+                c.BlitSprite16(18, y + sprOff, items[i].sprite, t);
+                uint16_t titleCol = !items[i].enabled ? t.textSubtle
+                                                      : (items[i].highlight ? t.gold : (items[i].danger ? t.rose : t.text));
+                c.DrawTextClipped(40, y + tOff, 196, items[i].title, titleCol, 1);
+                c.DrawTextClipped(40, y + sOff, 196, items[i].sub.c_str(), t.textMuted, 1);
             }
         }
         else if (app.screen == Screen::Backups)
@@ -610,8 +636,6 @@ namespace
                     c.DrawText(38, y + 17, "A: Restore   X: Delete", t.textSubtle, 1);
                 }
             }
-            if (app.confirm != ConfirmAction::None)
-                DrawConfirmModal(c, app, t);
         }
         else if (app.screen == Screen::MkdsEditor)
         {
@@ -721,6 +745,11 @@ namespace
             }
         }
 
+        if (app.confirm != ConfirmAction::None)
+        {
+            DrawConfirmModal(c, app, t);
+        }
+
         if (app.menuOpen)
         {
             DrawMenuOverlay(c, app, t);
@@ -792,6 +821,14 @@ namespace
             app.valMatchSel = 0;
             app.valPickingOffset = false;
             app.screen = Screen::ValueEditor;
+        }
+        else if (actionId == 4)
+        {
+            if (g.hasSave)
+            {
+                app.confirm = ConfirmAction::DeleteActiveSave;
+                app.confirmSel = 1; // Safe default: Cancel highlighted
+            }
         }
     }
 
@@ -888,12 +925,91 @@ namespace
         }
     }
 
+    void PruneDeletedSaveFromGrid(AppState& app)
+    {
+        if (!app.savesOnly || app.games.empty()) return;
+        if (app.gameSel < 0 || app.gameSel >= static_cast<int>(app.games.size())) return;
+        if (app.games[app.gameSel].hasSave) return;
+
+        app.games.erase(app.games.begin() + app.gameSel);
+        if (app.gameSel >= static_cast<int>(app.games.size()))
+            app.gameSel = std::max(0, static_cast<int>(app.games.size()) - 1);
+        SyncGridScroll(app);
+        EnsureSelectedLoaded(app);
+    }
+
     // -------------------------------------------------------------------------
     // Input Handling
     // -------------------------------------------------------------------------
     void HandleInput(AppState& app, uint32_t down, uint32_t rep, bool tapped, int tx, int ty, Canvas& topC, Canvas& botC)
     {
         const auto& t = ActiveTheme(app);
+
+        // Confirmation modal takes priority over everything else
+        if (app.confirm != ConfirmAction::None)
+        {
+            if (down & (KEY_LEFT | KEY_RIGHT)) app.confirmSel ^= 1;
+            if (tapped)
+            {
+                if (Rect{32, 102, 90, 24}.Contains(tx, ty)) { app.confirmSel = 0; down |= KEY_A; }
+                else if (Rect{134, 102, 90, 24}.Contains(tx, ty)) { down |= KEY_B; }
+            }
+            if (down & KEY_A)
+            {
+                if (app.confirmSel == 0 && !app.games.empty())
+                {
+                    auto& g = app.games[app.gameSel];
+                    if (app.confirm == ConfirmAction::DeleteActiveSave)
+                    {
+                        if (GameLibrary::DeleteSave(g))
+                        {
+                            GameLibrary::RefreshGameSaveState(g);
+                            if (app.screen == Screen::Games)
+                                PruneDeletedSaveFromGrid(app);
+                            ShowToast(app, "Save (.sav) deleted!", t.rose);
+                        }
+                        else
+                        {
+                            ShowToast(app, "Delete failed!", t.rose);
+                        }
+                    }
+                    else if (!app.backups.empty())
+                    {
+                        if (app.confirm == ConfirmAction::RestoreBackup)
+                        {
+                            std::string err;
+                            if (GameLibrary::RestoreBackup(g, app.backups[app.backupSel], err))
+                            {
+                                GameLibrary::RefreshGameSaveState(g);
+                                app.backups = GameLibrary::ListBackups(g);
+                                ShowToast(app, "Save restored!", t.emerald);
+                            }
+                            else
+                            {
+                                ShowToast(app, err, t.rose);
+                            }
+                        }
+                        else if (app.confirm == ConfirmAction::DeleteBackup)
+                        {
+                            if (GameLibrary::DeleteBackup(app.backups[app.backupSel]))
+                            {
+                                GameLibrary::RefreshGameSaveState(g);
+                                app.backups = GameLibrary::ListBackups(g);
+                                if (app.backupSel >= static_cast<int>(app.backups.size()) && app.backupSel > 0)
+                                    app.backupSel--;
+                                ShowToast(app, "Backup deleted.", t.textMuted);
+                            }
+                        }
+                    }
+                }
+                app.confirm = ConfirmAction::None;
+            }
+            else if (down & KEY_B)
+            {
+                app.confirm = ConfirmAction::None;
+            }
+            return;
+        }
 
         // Toggle Menu modal with START
         if (down & KEY_START)
@@ -1020,6 +1136,20 @@ namespace
                     ShowToast(app, g.hasSave ? "Backup failed!" : "No .sav to back up", t.rose);
                 }
             }
+            else if (down & KEY_X)
+            {
+                // Safe confirmation to delete active .sav right from the icon grid
+                auto& g = app.games[app.gameSel];
+                if (g.hasSave)
+                {
+                    app.confirm = ConfirmAction::DeleteActiveSave;
+                    app.confirmSel = 1; // Safe default: Cancel highlighted
+                }
+                else
+                {
+                    ShowToast(app, "No .sav to delete", t.textMuted);
+                }
+            }
             else if (down & KEY_A)
             {
                 OpenGameHub(app);
@@ -1033,10 +1163,16 @@ namespace
             if (rep & KEY_DOWN) app.hubSel = (app.hubSel + 1) % n;
             if (rep & KEY_UP)   app.hubSel = (app.hubSel - 1 + n) % n;
 
-            if (tapped && ty >= 32)
+            bool compact = (n >= 5);
+            int startY = compact ? 29 : 32;
+            int stepY  = compact ? 31 : 38;
+            int cardH  = compact ? 28 : 33;
+
+            if (tapped && ty >= startY)
             {
-                int row = (ty - 32) / 38;
-                if (row >= 0 && row < n)
+                int row = (ty - startY) / stepY;
+                int localY = (ty - startY) % stepY;
+                if (row >= 0 && row < n && localY < cardH)
                 {
                     app.hubSel = row;
                     if (items[row].enabled) ExecuteHubAction(app, items[row].actionId);
@@ -1048,59 +1184,12 @@ namespace
             }
             if (down & KEY_B)
             {
+                PruneDeletedSaveFromGrid(app);
                 app.screen = Screen::Games;
             }
         }
         else if (app.screen == Screen::Backups)
         {
-            auto& g = app.games[app.gameSel];
-            if (app.confirm != ConfirmAction::None)
-            {
-                if (down & (KEY_LEFT | KEY_RIGHT)) app.confirmSel ^= 1;
-                if (tapped)
-                {
-                    if (Rect{34, 112, 88, 24}.Contains(tx, ty)) { app.confirmSel = 0; down |= KEY_A; }
-                    else if (Rect{134, 112, 88, 24}.Contains(tx, ty)) { down |= KEY_B; }
-                }
-                if (down & KEY_A)
-                {
-                    if (app.confirmSel == 0 && !app.backups.empty())
-                    {
-                        if (app.confirm == ConfirmAction::RestoreBackup)
-                        {
-                            std::string err;
-                            if (GameLibrary::RestoreBackup(g, app.backups[app.backupSel], err))
-                            {
-                                GameLibrary::RefreshGameSaveState(g);
-                                app.backups = GameLibrary::ListBackups(g);
-                                ShowToast(app, "Save restored!", t.emerald);
-                            }
-                            else
-                            {
-                                ShowToast(app, err, t.rose);
-                            }
-                        }
-                        else if (app.confirm == ConfirmAction::DeleteBackup)
-                        {
-                            if (GameLibrary::DeleteBackup(app.backups[app.backupSel]))
-                            {
-                                GameLibrary::RefreshGameSaveState(g);
-                                app.backups = GameLibrary::ListBackups(g);
-                                if (app.backupSel >= static_cast<int>(app.backups.size()) && app.backupSel > 0)
-                                    app.backupSel--;
-                                ShowToast(app, "Backup deleted.", t.textMuted);
-                            }
-                        }
-                    }
-                    app.confirm = ConfirmAction::None;
-                }
-                else if (down & KEY_B)
-                {
-                    app.confirm = ConfirmAction::None;
-                }
-                return;
-            }
-
             int n = static_cast<int>(app.backups.size());
             if (n > 0)
             {
@@ -1127,7 +1216,7 @@ namespace
                     }
                 }
                 if (down & KEY_A) { app.confirm = ConfirmAction::RestoreBackup; app.confirmSel = 0; }
-                if (down & KEY_X) { app.confirm = ConfirmAction::DeleteBackup;  app.confirmSel = 0; }
+                if (down & KEY_X) { app.confirm = ConfirmAction::DeleteBackup;  app.confirmSel = 1; }
             }
             if (down & KEY_B) app.screen = Screen::GameHub;
         }

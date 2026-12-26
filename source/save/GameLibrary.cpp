@@ -537,6 +537,12 @@ namespace save
         return unlink(backup.filePath.c_str()) == 0;
     }
 
+    bool GameLibrary::DeleteSave(const GameEntry& game)
+    {
+        if (game.savPath.empty()) return false;
+        return unlink(game.savPath.c_str()) == 0;
+    }
+
     bool GameLibrary::ReadFileAll(const std::string& path, std::vector<uint8_t>& outBuf)
     {
         uint32_t sz = 0;
